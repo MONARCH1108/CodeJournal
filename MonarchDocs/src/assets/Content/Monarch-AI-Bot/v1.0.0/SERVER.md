@@ -9,7 +9,7 @@
 | **Project Version** | `v1.0.0` |
 | **Documentation Version** | `v1.0.0` |
 | **Document Type** | Server Backend Architecture & Implementation Reference |
-| **Last Updated** | 2026-11-11 |
+| **Last Updated** | 2026-12-08 |
 | **Verification Status** | Verified against source code repository |
 
 ---
@@ -35,7 +35,7 @@ The backend components and dependencies defined in `pyproject.toml` and runtime 
 | **Python** | `>=3.14` | Core runtime execution language |
 | **FastAPI** | `>=0.162.0` | Asynchronous high-performance REST framework, dependency injection, and OpenAPI documentation |
 | **Uvicorn** | `>=0.54.0` | ASGI web server hosting the FastAPI application |
-| **Groq SDK** | `>=1.7.0` | Official client library for high-throughput Groq LLM inference and dynamic model discovery |
+| **Groq SDK** | `>=1.7.0` | Official client library for Groq chat completions and runtime metadata for configured models |
 | **PostgreSQL (Neon)** | Cloud Serverless | Cloud-hosted relational database for accounts, tokens, conversations, and message logs |
 | **psycopg[binary]** | `>=3.3.8` | High-performance PostgreSQL 3 adapter using parameterized SQL execution |
 | **PyJWT** | `>=2.15.1` | Cryptographic JWT encoding, decoding, signature verification, and claims validation |
@@ -76,7 +76,7 @@ server/
 │
 ├── LLM/                            # LLM Inference & System Persona
 │   ├── groq_chat.py                # Assembles prompt messages array and executes Groq completions
-│   ├── groq_connection.py          # Queries Groq API models catalog and formats metadata
+│   ├── groq_connection.py          # Filters configured active model IDs and formats Groq metadata
 │   └── prompt.py                   # Master system prompt defining Monarch AI persona & efficiency rules
 │
 ├── .dockerignore                   # Excludes venv, pycache, and env files from container builds
@@ -85,6 +85,7 @@ server/
 ├── .python-version                 # Pinned Python version (3.14)
 ├── Dockerfile                      # Production container image definition using uv
 ├── main.py                         # FastAPI application entry point, CORS, dependencies, and API routes
+├── test_groq_models.py            # Standalone CLI diagnostic that probes active Groq models
 ├── pyproject.toml                  # Python package specifications and dependencies
 └── uv.lock                         # Pinned Python dependency lockfile
 ```
@@ -173,7 +174,7 @@ Two FastAPI security dependencies guard the endpoints:
 |---|---|---|---|---|
 | `GET` | `/health` | `health_check()` | None (Public) | Health and uptime verification probe |
 | `POST` | `/token` | `create_access_token()` | HTTP Basic Auth | Issues active HS256 JWT and updates database record |
-| `GET` | `/models` | `available_models()` | Bearer JWT | Returns active Groq LLM model catalog |
+| `GET` | `/models` | `available_models()` | Bearer JWT | Returns active Groq models selected by `GROQ_CHAT_MODELS`, with current provider metadata |
 | `POST` | `/signup` | `user_signup()` | Bearer JWT | Registers a new guest user with UUID v4 |
 | `POST` | `/login` | `user_login()` | Bearer JWT | Authenticates guest user within 24h validity window |
 | `POST` | `/chat` | `user_chat()` | Bearer JWT | Processes user prompt, manages history, calls Groq, saves reply |
@@ -214,7 +215,7 @@ Two FastAPI security dependencies guard the endpoints:
   ```json
   {
     "success": true,
-    "total_models": 12,
+    "total_models": 1,
     "models": [
       {
         "id": "llama-3.3-70b-versatile",
@@ -549,7 +550,7 @@ Conversation orchestration is encapsulated in `chat/chat_service.py`:
 
 Inference is powered by the official **Groq Python SDK** (`groq.Groq`):
 - **Model Discovery (`LLM/groq_connection.py`)**:
-  Calls `client.models.list()`, filters active models, and transforms Unix creation timestamps into human-readable UTC strings (`format_created_date`).
+  Calls `client.models.list()` for provider metadata, then keeps only active IDs named in the comma-separated `GROQ_CHAT_MODELS` environment variable. Configured order is preserved; empty entries and unavailable or inactive IDs are skipped. The returned `total_models` counts the filtered results. Creation timestamps are formatted as UTC dates by `format_created_date()`. Missing `GROQ_CHAT_MODELS` is reported as a configuration error.
 - **Completions Engine (`LLM/groq_chat.py`)**:
   Injects `SYSTEM_PROMPT` from `LLM/prompt.py`, appends historical message exchanges, adds the current prompt, and calls `client.chat.completions.create(model=model, messages=messages)`.
 - **Token Metrics**: Extracts and returns token metrics from `response.usage` (`prompt_tokens`, `completion_tokens`, `total_tokens`).
@@ -557,6 +558,8 @@ Inference is powered by the official **Groq Python SDK** (`groq.Groq`):
 ---
 
 ## 16. Model Selection and Invocation
+
+The server maintains exposed model IDs as a comma-separated `GROQ_CHAT_MODELS` setting. `GET /models` fetches Groq metadata at request time, filters to configured IDs that Groq reports active, and returns them in configured order. Chat requests pass the selected ID to `groq_chat()`; this path does not independently re-check the allowlist.
 
 ```mermaid
 flowchart TD
@@ -627,7 +630,8 @@ All server configurations are managed via environment variables:
 | Variable | Required | Type | Purpose |
 |---|---|---|---|
 | `DATABASE_URL` | **Yes** | String (URI) | Neon PostgreSQL connection URI with SSL mode enabled |
-| `GROQ_API_KEY` | **Yes** | String | Secret API key for Groq LLM completions |
+| `GROQ_API_KEY` | **Yes** | String | Secret API key for Groq LLM calls |
+| `GROQ_CHAT_MODELS` | **Yes** | Comma-separated string | Ordered list of model IDs exposed by `GET /models` |
 | `API_AUTH_USERNAME` | **Yes** | String | Administrative username for HTTP Basic Auth token generation |
 | `API_AUTH_PASSWORD` | **Yes** | String | Administrative password for HTTP Basic Auth token generation |
 | `JWT_SECRET` | **Yes** | String (>=32 bytes) | Cryptographic key for signing and verifying HS256 JWTs |
@@ -642,6 +646,10 @@ All server configurations are managed via environment variables:
 3. **SQL Injection Immunity**: Database queries use strict parameterized input tuples (`cursor.execute(sql, (param,))`). No queries use string interpolation or concatenation.
 4. **Credential Isolation**: Secrets, passwords, connection strings, and keys are stored exclusively in environment variables and are excluded from git and Docker contexts via `.gitignore` and `.dockerignore`.
 5. **Cascading Relational Cleanup**: Foreign keys in `conversations` and `messages` specify `ON DELETE CASCADE`. If a user record is removed, all associated threads and message logs are purged automatically.
+
+### Groq Model Diagnostic
+
+`server/test_groq_models.py` is a standalone CLI diagnostic. It lists active Groq models and tries a minimal completion against each, then prints available, failed, and untested model IDs. It is an operator utility rather than an automated test suite, and it does not update `GROQ_CHAT_MODELS` automatically.
 
 ---
 

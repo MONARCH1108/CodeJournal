@@ -9,7 +9,7 @@
 | **Project Version** | `v1.0.0` |
 | **Documentation Version** | `v1.0.0` |
 | **Document Type** | Client Frontend Architecture & Implementation Reference |
-| **Last Updated** | 2026-11-11 |
+| **Last Updated** | 2026-12-08 |
 | **Verification Status** | Verified against source code repository |
 
 ---
@@ -22,7 +22,7 @@ The client is engineered with a strict two-stage user experience:
 1. **Unauthenticated Experience**: A full-screen authentication interface featuring an interactive HTML5 canvas particle/network animation that responds dynamically to pointer movements while honoring user accessibility preferences (`prefers-reduced-motion`). It provides guest user signup and login workflows with one-click clipboard copying for generated UUIDs.
 2. **Authenticated Workspace**: A comprehensive three-column workspace comprising:
    - **Collapsible Sidebar**: Displays conversation threads sorted chronologically by update timestamp, a "New Chat" thread initiator, branding, and guest user status.
-   - **Central Chat Area**: Features a model selection dropdown fed by dynamic Groq model discovery, rich Markdown message rendering powered by `react-markdown` and `remark-gfm` with syntax-highlighted code blocks styled in GitHub Dark, suggestion quick-starts, and a multi-line auto-submitting composer.
+   - **Central Chat Area**: Features a model selection dropdown populated from the backend-configured list of active Groq models, rich Markdown message rendering powered by `react-markdown` and `remark-gfm` with syntax-highlighted code blocks styled in GitHub Dark, suggestion quick-starts, and a multi-line auto-submitting composer.
    - **Collapsible Control Panel**: Displays the authenticated guest user's profile, full UUID, account creation time, calculated 24-hour expiration timestamp in Indian Standard Time (IST), and a clean session termination action (Logout).
 
 Session state is persisted locally via browser `localStorage`, with automated session invalidation triggered upon receiving `401 Unauthorized` or `403 Forbidden` API responses.
@@ -295,7 +295,7 @@ Content-Type: application/json
 | `auth.js` | `getAllChats(user_uuid, signal)` | `/chats` | `POST` | 15s | Retrieves all conversation threads belonging to user |
 | `auth.js` | `getChatHistory(user_uuid, chat_id, signal)` | `/chat/history` | `POST` | 15s | Retrieves chronological message exchanges in a conversation |
 | `chatApi.js`| `sendChatMessage({ user_uuid, message, model, chat_id, signal })` | `/chat` | `POST` | 30s | Dispatches prompt to Groq LLM and stores exchange |
-| `chatApi.js`| `getAvailableModels(signal)` | `/models` | `GET` | 30s | Discovers real-time active models from backend |
+| `chatApi.js`| `getAvailableModels(signal)` | `/models` | `GET` | 30s | Retrieves active model metadata selected by the server-side `GROQ_CHAT_MODELS` allowlist |
 
 ### Network Request Cancellation and In-Flight Deduplication
 
@@ -386,9 +386,9 @@ sequenceDiagram
 
 ## 13. Model Selection and LLM Interaction from the Client
 
-- **Model Discovery**: At startup, `getAvailableModels()` requests the active model catalog from `GET /models`.
+- **Model Discovery**: At startup, `getAvailableModels()` requests `GET /models`. The server queries Groq for current metadata but exposes only active model IDs listed in its comma-separated `GROQ_CHAT_MODELS` environment variable, preserving configured order.
 - **Validation and Fallback**: If the persisted model from `localStorage` is not present in the returned catalog, the state manager checks for `openai/gpt-oss-20b`. If that model is also unavailable, it falls back to `allModels[0].id`.
-- **Dynamic Selection**: Changing the model in the dropdown triggers `setSelectedModel(newModelId)`, immediately persisting the new preference to `localStorage`.
+- **Dynamic Selection**: Changing the model in the dropdown triggers `setSelectedModel(newModelId)`, immediately persisting the new preference to `localStorage`. The client cannot add models outside the server's configured list.
 
 ---
 

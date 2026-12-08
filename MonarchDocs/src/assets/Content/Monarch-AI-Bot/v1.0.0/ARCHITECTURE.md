@@ -9,7 +9,7 @@
 | **Project Version** | `v1.0.0` |
 | **Documentation Version** | `v1.0.0` |
 | **Document Type** | Comprehensive System Architecture & Lifecycle Specification |
-| **Last Updated** | 2026-11-11 |
+| **Last Updated** | 2026-12-08 |
 | **Verification Status** | Verified against source code repository |
 
 ---
@@ -151,7 +151,7 @@ The Monarch AI Bot architecture divides responsibility into discrete, loosely-co
 ┌───────────────────────────┐               ┌───────────────────────────┐
 │     DATA PERSISTENCE      │               │     LLM INFERENCE         │
 │     Neon PostgreSQL       │               │     Groq Cloud API        │
-│  (Users, Conversations,   │               │  (Dynamic Catalog & Chat  │
+│  (Users, Conversations,   │               │  (Configured Active Catalog & Chat  │
 │   Messages, Active Token) │               │   Completions)            │
 └───────────────────────────┘               └───────────────────────────┘
 ```
@@ -175,7 +175,7 @@ The Monarch AI Bot architecture divides responsibility into discrete, loosely-co
 | **User Identity**| `server/auth/` | Registers guest users, verifies 24-hour validity via SQL interval, manages DB connections |
 | **Chat Core** | `server/chat/` | Coordinates user validation, thread creation, history gathering, LLM execution, saving |
 | **Thread Queries**| `server/chat_Management/` | Validates UUID inputs and queries conversations and message logs |
-| **LLM Driver** | `server/LLM/` | Formats Groq completions request with system prompt and history; lists active models |
+| **LLM Driver** | `server/LLM/` | Formats Groq completions; exposes metadata only for active IDs configured by `GROQ_CHAT_MODELS` |
 
 ---
 
@@ -199,8 +199,9 @@ sequenceDiagram
     Backend->>NeonDB: Verify active token (jti in api_active_token)
     NeonDB-->>Backend: Token active
     Backend->>GroqAPI: Groq.models.list()
-    GroqAPI-->>Backend: Model list
-    Backend-->>Browser: 200 OK {success: true, models: [...]}
+    GroqAPI-->>Backend: Current model metadata
+    Backend->>Backend: Filter active IDs using GROQ_CHAT_MODELS; preserve configured order
+    Backend-->>Browser: 200 OK with configured active models {success: true, models: [...]}
 
     Note over Browser,GroqAPI: 3. Guest User Registration
     Browser->>Backend: POST /signup {username} (Authorization: Bearer <token>)
@@ -537,3 +538,4 @@ To maintain full transparency, the following architectural constraints reflect t
 3. **No Automatic Database Cleanup Cron**: While expired guest accounts (>24 hours) are immediately blocked by SQL checks (`created_at > NOW() - INTERVAL '24 hours'`), there is no automated background cron worker to physically delete expired rows from PostgreSQL.
 4. **Static Title Assignment**: Conversation titles default to `null` in the database, with the frontend falling back to formatting the conversation's `updated_at` date. Automatic title summarization via LLM is not implemented.
 5. **No Per-IP Rate Limiting**: Request rate limiting is not enforced at the application layer; rate limits currently depend on upstream Render edge proxies or Groq API tier limits.
+6. **Manually Configured Model Allowlist**: The model IDs exposed by `GET /models` must be maintained in `GROQ_CHAT_MODELS`. The server refreshes provider metadata at request time, but does not automatically select or persist working models; `server/test_groq_models.py` is a separate diagnostic that prints candidates for operator review.
